@@ -1,0 +1,109 @@
+version: '3.8'
+
+services:
+  # API Service - Run the Backend via Docker to avoid Node/OS compatibility issues
+  api:
+    image: node:20
+    container_name: tableau-replica-api
+    working_dir: /app
+    ports:
+      - "3002:3002"
+    environment:
+      - DATABASE_URL=postgresql://tableau_user:tableau_password@postgres:5432/tableau_replica?schema=public
+      - REDIS_URL=redis://redis:6379
+      - S3_ENDPOINT=http://minio:9000
+      - API_URL=http://localhost:3002
+      - WEB_URL=http://localhost:3003
+      - PORT=3002
+      - NODE_ENV=development
+      # Use polling for file watcher in Docker
+      - CHOKIDAR_USEPOLLING=true
+    volumes:
+      # Mount source code
+      - ../:/app
+      # Use anonymous volumes for node_modules to avoid host/container OS mismatch
+      - /app/node_modules
+      - /app/apps/api/node_modules
+      - /app/packages/types/node_modules
+      - /app/packages/query-engine/node_modules
+    command: >
+      sh -c " echo '📦 Installing dependencies...' && npm install && echo '🧬 Generating Prisma Client...' && cd apps/api && npx prisma generate && echo '🔄 Running migrations...' && npx prisma migrate dev --name init && echo '🌱 Seeding database...' && npx prisma db seed && echo '🔥 Starting NestJS server...' && npm run start:dev "
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+
+  # PostgreSQL
+  postgres:
+    image: postgres:15-alpine
+    container_name: tableau-replica-postgres
+    environment:
+      POSTGRES_DB: tableau_replica
+      POSTGRES_USER: tableau_user
+      POSTGRES_PASSWORD: tableau_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U tableau_user -d tableau_replica" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: tableau-replica-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # MinIO
+  minio:
+    image: minio/minio:latest
+    container_name: tableau-replica-minio
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # MinIO Client
+  minio-init:
+    image: minio/mc:latest
+    container_name: tableau-replica-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c " mc alias set myminio http://minio:9000 minioadmin minioadmin; mc mb myminio/extracts --ignore-existing; mc mb myminio/thumbnails --ignore-existing; mc mb myminio/exports --ignore-existing; mc mb myminio/assets --ignore-existing; mc anonymous set download myminio/thumbnails; exit 0; "
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+
+
+networks:
+  default:
+    name: tableau-replica-network

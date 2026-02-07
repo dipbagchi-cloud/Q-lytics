@@ -1,0 +1,703 @@
+// Tableau Replica - Prisma Schema
+// Database: PostgreSQL 15+
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = "postgresql://tableau_user:tableau_password@postgres:5432/tableau_replica?schema=public"
+}
+
+// ============================================================================
+// TENANCY & IDENTITY
+// ============================================================================
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  isActive  Boolean  @default(true)
+  licenseQuota Json 
+  settings  Json 
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  sites     Site[]
+  users     User[]
+  groups    Group[]
+  projects  Project[]
+  apiKeys   ApiKey[]
+  auditLogs AuditLog[]
+  
+  @@index([slug])
+  @@index([isActive])
+  @@map("tenants")
+}
+
+model Site {
+  id        String   @id @default(cuid())
+  tenantId  String
+  name      String
+  slug      String
+  isActive  Boolean  @default(true)
+  settings  Json 
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  users     User[]
+  groups    Group[]
+  projects  Project[]
+  
+  @@unique([tenantId, slug])
+  @@index([tenantId])
+  @@index([slug])
+  @@map("sites")
+}
+
+model User {
+  id              String   @id @default(cuid())
+  email           String   @unique
+  username        String   @unique
+  displayName     String
+  passwordHash    String?
+  avatar          String?
+  tenantId        String
+  siteId          String?
+  role            String 
+  license         String 
+  isActive        Boolean  @default(true)
+  isEmailVerified Boolean  @default(false)
+  mfaEnabled      Boolean  @default(false)
+  mfaSecret       String?
+  attributes      Json     @default("{}")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  lastLoginAt     DateTime?
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  site            Site?       @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  sessions        Session[]
+  groupMemberships GroupMembership[]
+  ownedProjects   Project[]   @relation("ProjectOwner")
+  ownedWorkbooks  Workbook[]  @relation("WorkbookOwner")
+  ownedDataSources DataSource[] @relation("DataSourceOwner")
+  comments        Comment[]
+  favorites       Favorite[]
+  recents         RecentItem[]
+  permissions     Permission[]
+  apiKeys         ApiKey[]
+  jobs            Job[]
+  subscriptions   Subscription[]
+  alerts          Alert[]
+  notifications   Notification[]
+  
+  @@index([tenantId])
+  @@index([siteId])
+  @@index([email])
+  @@index([role])
+  @@map("users")
+}
+
+model Session {
+  id            String   @id @default(cuid())
+  userId        String
+  tenantId      String
+  siteId        String?
+  accessToken   String   @unique
+  refreshToken  String   @unique
+  expiresAt     DateTime
+  deviceId      String?
+  userAgent     String?
+  ipAddress     String?
+  createdAt     DateTime @default(now())
+  lastActivityAt DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+  @@index([accessToken])
+  @@index([refreshToken])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Group {
+  id          String   @id @default(cuid())
+  tenantId    String
+  siteId      String?
+  name        String
+  description String?
+  isExternal  Boolean  @default(false)
+  externalId  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  site        Site?    @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  memberships GroupMembership[]
+  permissions Permission[]
+  
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([siteId])
+  @@map("groups")
+}
+
+model GroupMembership {
+  id        String   @id @default(cuid())
+  groupId   String
+  userId    String
+  createdAt DateTime @default(now())
+  group     Group    @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@unique([groupId, userId])
+  @@index([groupId])
+  @@index([userId])
+  @@map("group_memberships")
+}
+
+// ============================================================================
+// CONTENT MANAGEMENT
+// ============================================================================
+
+model Project {
+  id              String   @id @default(cuid())
+  tenantId        String
+  siteId          String?
+  name            String
+  description     String?
+  parentId        String?
+  permissionsMode String   @default("managed")
+  ownerId         String
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  tenant          Tenant      @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  site            Site?       @relation(fields: [siteId], references: [id], onDelete: SetNull)
+  owner           User        @relation("ProjectOwner", fields: [ownerId], references: [id])
+  parent          Project?    @relation("ProjectHierarchy", fields: [parentId], references: [id])
+  children        Project[]   @relation("ProjectHierarchy")
+  workbooks       Workbook[]
+  dataSources     DataSource[]
+  permissions     Permission[]
+  
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([siteId])
+  @@index([ownerId])
+  @@index([parentId])
+  @@map("projects")
+}
+
+model Workbook {
+  id                String   @id @default(cuid())
+  tenantId          String
+  siteId            String?
+  projectId         String
+  name              String
+  description       String?
+  currentVersionId  String?
+  ownerId           String
+  tags              String[] @default([])
+  isPublished       Boolean  @default(false)
+  isCertified       Boolean  @default(false)
+  certificationNote String?
+  thumbnailUrl      String?
+  viewCount         Int      @default(0)
+  favoriteCount     Int      @default(0)
+  lastViewedAt      DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  publishedAt       DateTime?
+  project           Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  owner             User        @relation("WorkbookOwner", fields: [ownerId], references: [id])
+  versions          WorkbookVersion[]
+  views             View[]
+  comments          Comment[]
+  favorites         Favorite[]
+  recents           RecentItem[]
+  permissions       Permission[]
+  
+  
+
+  @@index([tenantId])
+  @@index([siteId])
+  @@index([projectId])
+  @@index([ownerId])
+  @@index([isPublished])
+  @@map("workbooks")
+}
+
+model WorkbookVersion {
+  id            String   @id @default(cuid())
+  workbookId    String
+  versionNumber Int
+  spec          Json 
+  packageUrl    String?
+  packageSize   Int?
+  changeNote    String?
+  createdBy     String
+  isCurrent     Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  workbook      Workbook @relation(fields: [workbookId], references: [id], onDelete: Cascade)
+  
+  @@unique([workbookId, versionNumber])
+  @@index([workbookId])
+  @@index([isCurrent])
+  @@map("workbook_versions")
+}
+
+model View {
+  id              String   @id @default(cuid())
+  workbookId      String
+  tenantId        String
+  siteId          String?
+  name            String
+  type            String 
+  spec            Json 
+  thumbnailUrl    String?
+  viewCount       Int      @default(0)
+  averageLoadTime Float?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  workbook        Workbook    @relation(fields: [workbookId], references: [id], onDelete: Cascade)
+  comments        Comment[]
+  favorites       Favorite[]
+  recents         RecentItem[]
+  permissions     Permission[]
+  subscriptions   Subscription[]
+  alerts          Alert[]
+  
+  @@unique([workbookId, name])
+  @@index([tenantId])
+  @@index([siteId])
+  @@index([workbookId])
+  @@index([type])
+  @@map("views")
+}
+
+model DataSource {
+  id                String   @id @default(cuid())
+  tenantId          String
+  siteId            String?
+  projectId         String?
+  name              String
+  description       String?
+  connectionType    String
+  connectionConfig  Json 
+  isExtract         Boolean  @default(false)
+  extractId         String?
+  ownerId           String
+  tags              String[] @default([])
+  isPublished       Boolean  @default(false)
+  isCertified       Boolean  @default(false)
+  certificationNote String?
+  usageCount        Int      @default(0)
+  lastRefreshedAt   DateTime?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  project           Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  owner             User     @relation("DataSourceOwner", fields: [ownerId], references: [id])
+  extract           Extract? @relation(fields: [extractId], references: [id])
+  qualityWarnings   DataQualityWarning[]
+  rlsRules          RLSRule[]
+  permissions       Permission[]
+  
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@index([siteId])
+  @@index([projectId])
+  @@index([ownerId])
+  @@index([isPublished])
+  @@map("data_sources")
+}
+
+model DataQualityWarning {
+  id           String   @id @default(cuid())
+  dataSourceId String
+  severity     String 
+  message      String
+  createdBy    String
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  dataSource   DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  
+  @@index([dataSourceId])
+  @@index([isActive])
+  @@map("data_quality_warnings")
+}
+
+// ============================================================================
+// EXTRACTS
+// ============================================================================
+
+model Extract {
+  id            String   @id @default(cuid())
+  tenantId      String
+  siteId        String?
+  storageUrl    String
+  storageSize   BigInt
+  rowCount      BigInt
+  columnCount   Int
+  refreshType   String 
+  incrementalConfig Json?
+  lastRefreshId String?
+  status        String   @default("active")
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  lastRefreshedAt DateTime?
+  dataSources   DataSource[]
+  partitions    ExtractPartition[]
+  refreshJobs   ExtractRefreshJob[]
+  schedules     RefreshSchedule[]
+  
+  @@index([tenantId])
+  @@index([status])
+  @@map("extracts")
+}
+
+model ExtractPartition {
+  id            String   @id @default(cuid())
+  extractId     String
+  partitionKey  String
+  partitionValue Json
+  storageUrl    String
+  storageSize   BigInt
+  rowCount      BigInt
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  extract       Extract  @relation(fields: [extractId], references: [id], onDelete: Cascade)
+  
+  @@unique([extractId, partitionKey])
+  @@index([extractId])
+  @@map("extract_partitions")
+}
+
+// ============================================================================
+// PERMISSIONS
+// ============================================================================
+
+model Permission {
+  id          String   @id @default(cuid())
+  tenantId    String
+  siteId      String?
+  contentType String 
+  contentId   String
+  granteeType String 
+  granteeId   String
+  capabilities Json 
+  isInherited Boolean  @default(false)
+  inheritedFrom String?
+  createdBy   String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  user        User?    @relation(fields: [granteeId], references: [id], onDelete: Cascade)
+  group       Group?   @relation(fields: [granteeId], references: [id], onDelete: Cascade)
+  project     Project? @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  workbook    Workbook? @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  view        View?    @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  dataSource  DataSource? @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  
+  @@unique([contentType, contentId, granteeType, granteeId])
+  @@index([tenantId])
+  @@index([contentType, contentId])
+  @@index([granteeType, granteeId])
+  @@map("permissions")
+}
+
+model RLSRule {
+  id           String   @id @default(cuid())
+  tenantId     String
+  siteId       String?
+  dataSourceId String
+  name         String
+  description  String?
+  condition    Json 
+  applyToUsers  String[] @default([])
+  applyToGroups String[] @default([])
+  applyToRoles  String[] @default([])
+  isActive     Boolean  @default(true)
+  createdBy    String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  dataSource   DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId])
+  @@index([dataSourceId])
+  @@index([isActive])
+  @@map("rls_rules")
+}
+
+// ============================================================================
+// COLLABORATION
+// ============================================================================
+
+model Comment {
+  id          String   @id @default(cuid())
+  tenantId    String
+  siteId      String?
+  contentType String 
+  contentId   String
+  text        String
+  parentId    String?
+  anchor      Json?
+  authorId    String
+  mentions    String[] @default([])
+  isResolved  Boolean  @default(false)
+  resolvedBy  String?
+  resolvedAt  DateTime?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  author      User     @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  parent      Comment? @relation("CommentThread", fields: [parentId], references: [id])
+  replies     Comment[] @relation("CommentThread")
+  workbook    Workbook? @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  view        View?    @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId])
+  @@index([contentType, contentId])
+  @@index([authorId])
+  @@index([parentId])
+  @@map("comments")
+}
+
+model Favorite {
+  id          String   @id @default(cuid())
+  userId      String
+  tenantId    String
+  siteId      String?
+  contentType String 
+  contentId   String
+  label       String?
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workbook    Workbook? @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  view        View?    @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, contentType, contentId])
+  @@index([userId])
+  @@index([contentType, contentId])
+  @@map("favorites")
+}
+
+model RecentItem {
+  id          String   @id @default(cuid())
+  userId      String
+  tenantId    String
+  siteId      String?
+  contentType String 
+  contentId   String
+  viewCount   Int      @default(1)
+  lastViewedAt DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workbook    Workbook? @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  view        View?    @relation(fields: [contentId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, contentType, contentId])
+  @@index([userId])
+  @@index([lastViewedAt])
+  @@map("recent_items")
+}
+
+model Tag {
+  id          String   @id @default(cuid())
+  tenantId    String
+  siteId      String?
+  name        String
+  color       String?
+  usageCount  Int      @default(0)
+  createdAt   DateTime @default(now())
+  
+  @@unique([tenantId, name])
+  @@index([tenantId])
+  @@map("tags")
+}
+
+// ============================================================================
+// JOBS & SCHEDULING
+// ============================================================================
+
+model Job {
+  id            String   @id @default(cuid())
+  tenantId      String
+  siteId        String?
+  type          String 
+  name          String
+  description   String?
+  payload       Json
+  status        String   @default("pending")
+  priority      String   @default("normal")
+  attempts      Int      @default(0)
+  maxAttempts   Int      @default(3)
+  lastError     String?
+  progress      Int?
+  progressMessage String?
+  result        Json?
+  createdBy     String
+  createdAt     DateTime @default(now())
+  scheduledFor  DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  creator       User     @relation(fields: [createdBy], references: [id])
+  logs          JobLog[]
+  
+  @@index([tenantId])
+  @@index([type])
+  @@index([status])
+  @@index([scheduledFor])
+  @@map("jobs")
+}
+
+model JobLog {
+  id        String   @id @default(cuid())
+  jobId     String
+  level     String 
+  message   String
+  details   Json?
+  timestamp DateTime @default(now())
+  job       Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  
+  @@index([jobId])
+  @@index([timestamp])
+  @@map("job_logs")
+}
+
+model ExtractRefreshJob {
+  id            String   @id @default(cuid())
+  extractId     String
+  refreshType   String 
+  scheduleId    String?
+  status        String   @default("pending")
+  rowsProcessed BigInt?
+  totalRows     BigInt?
+  newRowCount     BigInt?
+  updatedRowCount BigInt?
+  deletedRowCount BigInt?
+  duration      Int?
+  createdAt     DateTime @default(now())
+  startedAt     DateTime?
+  completedAt   DateTime?
+  extract       Extract  @relation(fields: [extractId], references: [id], onDelete: Cascade)
+  schedule      RefreshSchedule? @relation(fields: [scheduleId], references: [id])
+  
+  @@index([extractId])
+  @@index([status])
+  @@map("extract_refresh_jobs")
+}
+
+model RefreshSchedule {
+  id            String   @id @default(cuid())
+  extractId     String
+  tenantId      String
+  siteId        String?
+  name          String
+  schedule      String 
+  isActive      Boolean  @default(true)
+  nextRun       DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  extract       Extract @relation(fields: [extractId], references: [id], onDelete: Cascade)
+  jobs          ExtractRefreshJob[]
+  
+  @@index([tenantId])
+  @@index([extractId])
+  @@map("refresh_schedules")
+}
+
+model Subscription {
+  id            String   @id @default(cuid())
+  tenantId      String
+  siteId        String?
+  userId        String
+  viewId        String
+  subject       String
+  message       String?
+  schedule      String 
+  isActive      Boolean  @default(true)
+  format        String?  
+  includeData   Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  view          View     @relation(fields: [viewId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@map("subscriptions")
+}
+
+model Alert {
+  id            String   @id @default(cuid())
+  tenantId      String
+  siteId        String?
+  userId        String
+  viewId        String
+  subject       String
+  condition     Json 
+  frequency     String 
+  isActive      Boolean  @default(true)
+  lastTriggeredAt DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  view          View     @relation(fields: [viewId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@map("alerts")
+}
+
+model Notification {
+  id            String   @id @default(cuid())
+  userId        String
+  tenantId      String
+  title         String
+  message       String
+  type          String 
+  link          String?
+  isRead        Boolean  @default(false)
+  data          Json?
+  createdAt     DateTime @default(now())
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+  @@index([isRead])
+  @@map("notifications")
+}
+
+model ApiKey {
+  id            String   @id @default(cuid())
+  name          String
+  tenantId      String?
+  userId        String
+  keyPrefix     String
+  keyHash       String
+  scopes        String[]
+  expiresAt     DateTime?
+  lastUsedAt    DateTime?
+  createdAt     DateTime @default(now())
+  tenant        Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  @@index([userId])
+  @@index([keyPrefix])
+  @@map("api_keys")
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  tenantId      String
+  actorId       String?
+  action        String 
+  resourceType  String 
+  resourceId    String
+  details       Json?
+  ipAddress     String?
+  userAgent     String?
+  createdAt     DateTime @default(now())
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  @@index([tenantId])
+  @@index([actorId])
+  @@index([action])
+  @@index([createdAt])
+  @@map("audit_logs")
+}

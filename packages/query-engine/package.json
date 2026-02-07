@@ -1,0 +1,22 @@
+{
+    "name": "@tableau-replica/query-engine",
+    "version": "0.1.0",
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "scripts": {
+        "build": "tsc",
+        "dev": "tsc --watch",
+        "test": "jest",
+        "clean": "rm -rf dist"
+    },
+    "dependencies": {
+        "@tableau-replica/types": "*"
+    },
+    "devDependencies": {
+        "@types/node": "^20.0.0",
+        "typescript": "^5.3.3",
+        "jest": "^29.7.0",
+        "@types/jest": "^29.5.0",
+        "ts-jest": "^29.1.0"
+    }
+}
